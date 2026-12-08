@@ -1,0 +1,13 @@
+services:
+  cloudml:
+    build: .
+    ports:
+      - "8501:8501"
+      - "8000:8000"
+    environment:
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      S3_BUCKET: ${S3_BUCKET:-}
+      DYNAMODB_TABLE: ${DYNAMODB_TABLE:-cloudml-predictions}
+    volumes:
+      - ./data:/app/data
+      - ./artifacts:/app/artifacts

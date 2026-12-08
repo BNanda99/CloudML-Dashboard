@@ -1,0 +1,16 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": [
+    "."
+  ],
+  "pythonVersion": "3.14",
+  "include": [
+    "api",
+    "flows",
+    "scripts",
+    "src",
+    "app.py",
+    "lambda_handler.py"
+  ]
+}
