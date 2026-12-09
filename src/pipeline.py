@@ -205,16 +205,6 @@ def run_pipeline(
         }
         append_activity_log(log_entry)
         logger.info("Completed pipeline run_id=%s duration=%.3fs roc_auc=%.4f", run_id, total_duration, metrics["roc_auc"])
-
-        from src.aws_storage import upload_artifact
-        upload_artifact(data_path, "raw/customer_churn.csv")
-        upload_artifact(str(CLEAN_DATA_PATH), "processed/customer_churn_clean.csv")
-        upload_artifact(str(NORMALIZED_DATA_PATH), "processed/customer_churn_normalized.csv")
-        upload_artifact(model_path, "models/churn_pipeline.joblib")
-        upload_artifact(str(Path(model_path).with_suffix(".metrics.json")), "reports/model_metrics.json")
-        upload_artifact("artifacts/eda_report.json", "reports/eda_report.json")
-        upload_artifact("artifacts/pipeline_report.json", "reports/pipeline_report.json")
-        upload_artifact("artifacts/activity_logs.jsonl", "logs/activity_logs.jsonl")
         return result
     except Exception as exc:
         finished_at = datetime.now(timezone.utc).isoformat()

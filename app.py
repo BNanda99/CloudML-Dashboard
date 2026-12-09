@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from time import perf_counter
 import joblib
 import matplotlib
 
@@ -44,9 +45,9 @@ with st.sidebar:
         ],
     )
     st.divider()
-    st.caption(f"Source: {dataset_meta.get('source', 'unknown')} ({dataset_meta.get('dataset', '')})")
+    st.caption(f"Source: {dataset_meta.get('source', 'kaggle')} ({dataset_meta.get('dataset', '')})")
     st.caption(f"Records: {len(df_raw):,} | Columns: {df_raw.shape[1]}")
-    st.caption("AWS deployment target: ap-south-1")
+    st.caption("Orchestration: Prefect Cloud (2-min schedule)")
 
 
 if page == "Overview":
@@ -91,7 +92,7 @@ elif page == "Data Ingestion & Preprocessing":
         if st.button("Download / Refresh Kaggle Dataset", type="secondary"):
             with st.spinner("Downloading blastchar/telco-customer-churn via kaggle library..."):
                 try:
-                    ensure_dataset(force_kaggle=True, allow_synthetic_fallback=False)
+                    ensure_dataset(force_kaggle=True)
                     st.success("Downloaded latest dataset from Kaggle.")
                     st.rerun()
                 except Exception as exc:
@@ -334,9 +335,9 @@ elif page == "DataOps & Cloud Dashboard":
             st.rerun()
     with col_info:
         st.info(
-            "When the FastAPI service (`uvicorn api.main:app`) or `python -m flows.churn_flow --serve` is running, "
+            "When Prefect Cloud (`python -m flows.churn_flow --serve`) or FastAPI (`uvicorn api.main:app`) is running, "
             "the pipeline automatically executes steps **1.3 (Preprocessing)** and **1.4 (EDA)** every **2 minutes** "
-            "and logs every run below. In AWS SAM (`aws/template.yaml`), EventBridge triggers `rate(2 minutes)`."
+            "and logs every run below and to the Prefect Cloud dashboard."
         )
 
     logs = load_activity_logs(limit=100)
@@ -372,9 +373,10 @@ elif page == "DataOps & Cloud Dashboard":
 
 elif page == "API Access & Testing":
     st.subheader("Sub-Objective 2: API Access, Live Inspection & Testing")
-    api_base = st.text_input("FastAPI Base URL", value="http://localhost:8000")
+    api_base = st.text_input("FastAPI Base URL", value="http://localhost:8000").rstrip("/")
 
     endpoints = [
+        ("Application Health", "/api/v1/health"),
         ("Application Details", "/api/v1/app/details"),
         ("Flow & 2-Min Schedule", "/api/v1/flow"),
         ("Deployment Details", "/api/v1/deployment"),
@@ -385,16 +387,97 @@ elif page == "API Access & Testing":
         ("Monitoring & Logs", "/api/v1/monitoring"),
     ]
 
-    if st.button("Query All Key Endpoints Live", type="primary"):
-        for label, ep in endpoints:
-            try:
-                resp = requests.get(f"{api_base.rstrip('/')}{ep}", timeout=10)
-                with st.expander(f"{label} — GET {ep} → HTTP {resp.status_code}", expanded=(ep in ["/api/v1/flow", "/api/v1/deployment"])):
-                    st.json(resp.json())
-            except Exception as exc:
-                st.error(f"GET {ep} failed: {exc}")
+    if st.button("Retrieve Application Details", type="primary"):
+        results = {}
+        with st.spinner("Calling CloudML APIs..."):
+            for label, ep in endpoints:
+                try:
+                    t0 = perf_counter()
+                    resp = requests.get(f"{api_base}{ep}", timeout=20)
+                    elapsed_ms = round((perf_counter() - t0) * 1000, 2)
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = resp.text
+                    results[label] = {
+                        "endpoint": ep,
+                        "method": "GET",
+                        "status_code": resp.status_code,
+                        "response_time_ms": elapsed_ms,
+                        "success": resp.ok,
+                        "response": body,
+                    }
+                except requests.exceptions.RequestException as exc:
+                    results[label] = {
+                        "endpoint": ep,
+                        "method": "GET",
+                        "status_code": "Connection Error",
+                        "response_time_ms": None,
+                        "success": False,
+                        "response": str(exc),
+                    }
+        st.session_state["cloudml_api_results"] = results
 
-    st.markdown("### Built-in API Endpoints Reference")
+    results = st.session_state.get("cloudml_api_results", {})
+    if results:
+        successful = sum(1 for item in results.values() if item["success"])
+        total = len(results)
+
+        st.markdown("### Application API Summary")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("APIs Tested", total)
+        m2.metric("Successful APIs", successful)
+        m3.metric("Failed APIs", total - successful)
+
+        st.markdown("### API Testing Results")
+        test_table = pd.DataFrame([
+            {
+                "API Name": name,
+                "Method": item["method"],
+                "Endpoint": item["endpoint"],
+                "HTTP Status": item["status_code"],
+                "Result": "PASS" if item["success"] else "FAIL",
+                "Response Time (ms)": item["response_time_ms"],
+            }
+            for name, item in results.items()
+        ])
+        st.dataframe(test_table, use_container_width=True, hide_index=True)
+
+        st.markdown("### Retrieved Application Details")
+        for label, item in results.items():
+            expanded = item["endpoint"] in ["/api/v1/flow", "/api/v1/deployment", "/api/v1/app/details"]
+            with st.expander(f"{label} — {item['method']} {item['endpoint']} | HTTP {item['status_code']}", expanded=expanded):
+                st.write(f"**Endpoint:** `{api_base}{item['endpoint']}` | **Response Time:** `{item['response_time_ms']} ms`")
+                if item["success"]:
+                    st.success("API request completed successfully.")
+                else:
+                    st.error("API request failed.")
+                st.json(item["response"])
+    else:
+        st.info("Click **Retrieve Application Details** to query live endpoints from the FastAPI service.")
+
+    st.divider()
+    st.markdown("### Pipeline API Testing")
+    if st.button("Run Pipeline Through API"):
+        try:
+            with st.spinner("Executing pipeline via POST /api/v1/pipeline/run..."):
+                resp = requests.post(f"{api_base}/api/v1/pipeline/run", timeout=180)
+            st.write("**HTTP Status Code:**", resp.status_code)
+            try:
+                body = resp.json()
+            except ValueError:
+                body = resp.text
+            if resp.ok:
+                st.success("Pipeline API executed successfully.")
+            else:
+                st.error("Pipeline API execution failed.")
+            st.json(body)
+        except requests.exceptions.RequestException as exc:
+            st.error(f"Pipeline API error: {exc}")
+
+    st.divider()
+    st.markdown("### REST API Documentation")
+    st.markdown(f"[Open CloudML Swagger Documentation]({api_base}/docs)")
     st.code(
         """GET  /api/v1/health
 GET  /api/v1/app/details

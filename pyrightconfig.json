@@ -10,7 +10,6 @@
     "flows",
     "scripts",
     "src",
-    "app.py",
-    "lambda_handler.py"
+    "app.py"
   ]
 }

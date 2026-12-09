@@ -13,7 +13,6 @@ if _PROJECT_ROOT not in sys.path:
 import joblib
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
-from src.aws_storage import download_artifact, log_prediction
 from src.data import DEFAULT_KAGGLE_DATASET, ensure_dataset, get_dataset_metadata, load_dataset
 from src.eda import EDA_REPORT_PATH, run_eda
 from src.logging_store import load_activity_logs
@@ -72,14 +71,9 @@ class PredictionRequest(BaseModel):
 
 def get_model():
     if not Path(MODEL_PATH).exists():
-        try:
-            download_artifact("models/churn_pipeline.joblib", MODEL_PATH)
-        except Exception:
-            pass
-    if not Path(MODEL_PATH).exists():
         raise HTTPException(
             status_code=503,
-            detail="Model not trained or unavailable in S3. Run POST /api/v1/pipeline/run first.",
+            detail="Model not trained yet. Run POST /api/v1/pipeline/run first.",
         )
     return joblib.load(MODEL_PATH)
 
@@ -151,12 +145,10 @@ def flow_details():
 
 @app.get("/api/v1/deployment")
 def deployment_details():
-    """Return deployment, infrastructure, and endpoint configuration details."""
+    """Return deployment, runtime, and endpoint configuration details."""
     return {
-        "environment": "aws-lambda" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "container/local-server",
-        "aws_region": os.getenv("AWS_REGION", "ap-south-1"),
-        "s3_bucket_configured": bool(os.getenv("S3_BUCKET")),
-        "dynamodb_table_configured": bool(os.getenv("DYNAMODB_TABLE")),
+        "environment": "local-server",
+        "orchestrator": "Prefect Cloud / Built-in DataOps Scheduler",
         "kaggle_dataset": DEFAULT_KAGGLE_DATASET,
         "model_path": MODEL_PATH,
         "scheduler_enabled": scheduler.status()["enabled"],
@@ -183,7 +175,7 @@ def deployment_details():
 def download_from_kaggle():
     """Force download of the public Kaggle dataset via the official kaggle library."""
     try:
-        path = ensure_dataset(force_kaggle=True, allow_synthetic_fallback=False)
+        path = ensure_dataset(force_kaggle=True)
         return {"status": "downloaded", "dataset_metadata": get_dataset_metadata(), "path": str(path)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -247,17 +239,12 @@ def predict(request: PredictionRequest):
         model = get_model()
         inputs = [c.model_dump() for c in request.customers]
         results = predict_records(model, inputs)
-        audit_record = {
+        return {
+            "predictions": results,
+            "count": len(results),
             "prediction_id": str(uuid4()),
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "customer_count": len(results),
-            "predictions_json": json.dumps(results),
+            "predicted_at": datetime.now(timezone.utc).isoformat(),
         }
-        try:
-            log_prediction(audit_record)
-        except Exception:
-            pass
-        return {"predictions": results, "count": len(results), "audit_id": audit_record["prediction_id"]}
     except HTTPException:
         raise
     except Exception as exc:

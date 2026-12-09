@@ -82,26 +82,6 @@ def train_model(df: pd.DataFrame, model_path: str = "artifacts/churn_pipeline.jo
     path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(pipeline, path)
     path.with_suffix(".metrics.json").write_text(json.dumps(metrics, indent=2))
-    try:
-        import mlflow
-        import os
-        tracking_uri = os.getenv("MLFLOW_TRACKING_URI")
-        if tracking_uri:
-            mlflow.set_tracking_uri(tracking_uri)
-        mlflow.set_experiment("CloudML-Customer-Churn")
-        with mlflow.start_run(run_name="random-forest-churn"):
-            mlflow.log_params({
-                "algorithm": "RandomForestClassifier",
-                "n_estimators": 250,
-                "max_depth": 12,
-                "test_size": 0.2,
-                "random_state": 42
-            })
-            mlflow.log_metrics({k: v for k, v in metrics.items()
-                                if isinstance(v, (int, float)) and not isinstance(v, bool)})
-            mlflow.log_dict(metrics, "evaluation_metrics.json")
-    except ImportError:
-        pass
     return pipeline, metrics
 
 
